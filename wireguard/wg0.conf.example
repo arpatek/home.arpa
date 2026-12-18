@@ -7,7 +7,7 @@ PrivateKey = ""
 
 # Peer: wg-darwin (MacBook Air — macOS)
 [Peer]
-PublicKey = RmVAFWfPghKVxOYlINTn7PTI8MWHSVEE/Z+3wRtqzms=
+PublicKey = f6vVNVTuzf1hSmaMrgkBqfYgtDhXAITfJIsbooF3lT8=
 AllowedIPs = 10.10.10.10/32
 
 # Peer: wg-uplink (iPhone)
