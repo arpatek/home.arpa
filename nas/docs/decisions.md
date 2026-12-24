@@ -46,6 +46,8 @@ _Migrate then wipe._ Copy the old disk's data onto the new mirror, verify, then 
 
 The goal wasn't to consolidate — it was to grow the storage footprint across two Pis. Moving the disk keeps its existing data intact with zero copy time and zero migration risk, and immediately gives `edgerunner` a populated share. The `tank` mirror starts empty and fills on its own terms. The only cost is that clients must repoint from `//netrunner/NAS` to `//edgerunner/nas` — a one-line change per client.
 
+**Superseded in part, 2026-12-23.** The disk stayed where it was, but its data was reallocated by value: see [Keep tier on the mirror](#keep-tier-on-the-mirror-replaceable-data-on-single-disks).
+
 ## Standalone Samba users over FreeIPA integration
 
 **Decision.** Both hosts run standalone Samba with a local `tdbsam` password database. Neither is enrolled in FreeIPA for identity.
@@ -71,3 +73,52 @@ _User-owned (`sysadmin:sysadmin`)._ Simpler to reason about with one user. But i
 **Why root:nas.**
 
 `root` owning the tree means no regular user can change ownership or delete the share root out from under others. The `nas` group grants write to any member, the setgid bit propagates group ownership into new subdirectories, and `force group = nas` covers the rest. Adding a writer becomes a pure group-membership operation — no `smb.conf` edit, no `chown` sweep. It's the standard multi-user NAS shape and scales cleanly past one user.
+
+## Keep tier on the mirror, replaceable data on single disks
+
+**Decision.** Irreplaceable data lives on `tank`, the only redundant storage. `nas` holds replaceable media and the snapshots, and `stor` holds the ISO library. Reallocated 2026-12-23.
+
+**Background.**
+Relocating the old disk left the allocation inverted. The mirror filled with a movie collection that can be downloaded again, while Docs, Git, Backups and DATA sat on `edgerunner`'s single disks with no backup at all. One USB disk failure would have lost them, and the mirror was spending its redundancy on the least valuable data in the lab.
+
+**Alternatives considered.**
+
+_Back up `nas` and `stor` where they are._ Covers deletion and corruption, but a disk failure still means a restore, and the mirror goes on protecting files that can be re-sourced.
+
+**Why.**
+Redundancy and backup both belong to the data that can't be recreated. On `tank` it survives a disk failure without a restore, and the nightly snapshots on `nas` cover what a mirror can't: deletion, corruption, a lost array. What remains on the single disks can be downloaded again.
+
+## Nightly rsync snapshots over restic
+
+**Decision.** `tank`'s keep set is backed up as dated `rsync --link-dest` snapshots on `nas`, 14 nights kept.
+
+**Alternatives considered.**
+
+_restic._ Deduplicated, encrypted, verifiable repository. A new binary on both Pis, and every restore goes through restic rather than `cp`.
+
+_A plain nightly `rsync` mirror._ One copy, overwritten nightly: a deletion or corruption reaches the backup within a day.
+
+**Why rsync snapshots.**
+`rsync` 3.x and `rrsync` already ship on both Pis, so there is nothing new to install or patch. Every snapshot is a plain directory tree, so a restore is `cp`. Unchanged files are hard links into the previous night's copy, so 14 nights cost one full copy plus what changed. Encryption protects against an untrusted target, and this target is the other Pi under the same admin. The snapshotted set is about 10GB, where restic's block-level dedup saves nothing worth a new tool.
+
+## edgerunner pulls; netrunner never pushes
+
+**Decision.** The snapshot job runs on `edgerunner` and pulls over SSH. `netrunner` accepts one read-only key and holds no credential for `edgerunner`.
+
+**Alternatives considered.**
+
+_Push from `netrunner`._ A timer on the source writing to the backup host.
+
+**Why pull.**
+`netrunner` is the lab's exposed host: it runs the WireGuard endpoint. With a push, compromising it would hand over write access to its own backups, and the snapshots could be deleted along with the data. With a pull, the only credential points the other way and `authorized_keys` fences it in: one key, accepted from `10.33.111.142` only, forced to `rrsync -ro /srv/nas/`, with `restrict` dropping forwarding and PTY allocation. A compromised `edgerunner` can read `tank` but not change it.
+
+## A dedicated `pve` Samba account for blackwall
+
+**Decision.** `blackwall` mounts `stor` as `pve`: a system account on `edgerunner` with a Samba password, no login shell, no home, and no membership in group `nas`.
+
+**Alternatives considered.**
+
+_Reuse `sysadmin`'s Samba login._ One account fewer, but the hypervisor would then hold a credential that opens every share.
+
+**Why.**
+Proxmox keeps the CIFS password in `/etc/pve/priv/storage/stor.pw`, on a lab box where things get broken on purpose. Scoped to `stor` by `valid users`, a leaked `pve` password exposes the ISO library and nothing else.

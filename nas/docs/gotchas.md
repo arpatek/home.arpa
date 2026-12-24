@@ -118,6 +118,8 @@ Repoint every client that mounted the old NAS:
 
 Keep an inventory of which devices mount which shares; there's no server-side list of expected clients.
 
+The same thing happened on 2026-12-23, when the keep tier moved to `tank` and the ISOs to `stor`: every client bookmark into `//edgerunner.home.arpa/nas` pointed at folders that were no longer there. The new locations are in the [README](../README.md#shares).
+
 ---
 
 ## SMB case-only renames must be done on the server
@@ -185,3 +187,45 @@ Revert `log level` and `max log size` afterwards — `smb2:10` writes ~180KB for
 
 **Broken assumption.**
 "The client says read-only, so the server is denying something." The server denied nothing — it was never asked. A client-side capability decision looks identical to a permissions problem from the client, and produces no server-side evidence at all. When one client works and another doesn't under identical credentials, the difference is in what the clients negotiate, not in what the server permits.
+
+---
+
+## `rsync --no-g` into a share drops the `nas` group (2026-12-23)
+
+**Symptom.**
+The first nightly snapshot failed with rsync exit 23, `Permission denied` under `Assets/arpatek-identity` and `Git/arpatek.dev` on `tank`. The same 57 files were unreadable to any SMB user outside group `sysadmin`.
+
+**Cause.**
+The keep tier was copied onto `tank` as `sysadmin` with `rsync -a --no-g`. With `--no-g`, the filesystem picks the group: a new file takes the creating user's primary group unless its parent directory is setgid. `-p` copied the source directories' modes, a few source trees had lost their setgid bit, and so the directories rsync created lacked it too. Everything below them landed in group `sysadmin`.
+
+**Fix.**
+After any copy into a share, put the group and the setgid bit back:
+
+```bash
+sudo find /srv/nas -path /srv/nas/lost+found -prune -o ! -group nas -exec chgrp -h nas {} +
+sudo find /srv/nas -path /srv/nas/lost+found -prune -o -type d ! -perm -2000 -exec chmod g+s {} +
+```
+
+**Broken assumption.**
+"The share root is setgid, so everything under it gets the group." Setgid is inherited one directory at a time. A copy that sets modes explicitly can break the chain anywhere, and everything below the break follows.
+
+---
+
+## Leftover `aquota.*` files can't be deleted, even by root (2026-12-23)
+
+**Symptom.**
+`sudo rm /srv/shares/stor/aquota.user` fails with `Operation not permitted`.
+
+**Cause.**
+`lsattr` shows `i` (immutable) and `A` (no atime) on both files. ext4 sets exactly those flags on its quota files when quotas are turned on, and clears them when quotas are turned off cleanly. Quotas were on for this filesystem at some point and never turned off, so the flags outlived them. No quota tools are installed on `edgerunner`, and nothing reads the files.
+
+**Fix.**
+
+```bash
+sudo lsattr /srv/shares/stor/aquota.*
+sudo chattr -i /srv/shares/stor/aquota.user /srv/shares/stor/aquota.group
+sudo rm /srv/shares/stor/aquota.user /srv/shares/stor/aquota.group
+```
+
+**Broken assumption.**
+"Root can delete anything." Not a file marked immutable: the attribute has to come off first, and only `lsattr` shows it.

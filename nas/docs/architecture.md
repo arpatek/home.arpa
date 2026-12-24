@@ -26,6 +26,7 @@ flowchart TB
     subgraph CLIENTS["SMB clients"]
         MAC["macOS workstations\n(mizutani, darwin)"]
         MOBILE["mobile / other\n(uplink, dataslab)"]
+        PVE["blackwall\n(Proxmox, ISOs only)"]
     end
 
     subgraph NETRUNNER["netrunner (10.33.111.141)"]
@@ -44,11 +45,15 @@ flowchart TB
         SSD[("250GB M.2 SSD\nsdb1 · ext4")]
         SMBE -->|/srv/shares/nas| OLD
         SMBE -->|/srv/shares/stor| SSD
+        SNAP["tank-snapshot\n03:30 nightly"]
+        SNAP -->|.snapshots/tank| OLD
     end
 
     MAC & MOBILE -->|"//netrunner/tank"| SMBN
     MAC & MOBILE -->|"//edgerunner/nas"| SMBE
     MAC & MOBILE -->|"//edgerunner/stor"| SMBE
+    PVE -->|"//edgerunner/stor\nuser pve"| SMBE
+    SNAP -.->|"ssh nasbackup\nrrsync -ro"| MD0
 
     linkStyle default stroke:#000000,stroke-width:2px;
 
@@ -57,9 +62,9 @@ flowchart TB
     classDef external  fill:#bbbbbb,stroke:#000000,color:#000000,stroke-width:1.5px;
     classDef hostlabel fill:#d4a574,stroke:#000000,color:#000000,stroke-width:1.5px;
 
-    class SMBN,SMBE core;
+    class SMBN,SMBE,SNAP core;
     class MD0,D1,D2,OLD,SSD db;
-    class MAC,MOBILE external;
+    class MAC,MOBILE,PVE external;
     class CLIENTS,NETRUNNER,EDGERUNNER hostlabel;
 ```
 
@@ -96,6 +101,29 @@ sdb1 (250GB M.2 SATA SSD)    ── ext4 ── /srv/shares/stor
 
 The M.2 SSD is **not** NVMe — the Pi 4B exposes no PCIe. The Argon ONE M.2 case takes an M.2 **SATA** drive and bridges it to the Pi over internal USB 3.0, so it enumerates as a USB block device (`sdb`), not `/dev/nvme0n1`. Both stores are mounted by UUID with `nofail` — see [gotchas.md](gotchas.md) for why that matters on USB-attached Pi storage.
 
+## Nightly snapshots of tank
+
+`edgerunner` pulls `tank`'s keep set every night and keeps 14 dated copies on `nas`:
+
+```
+netrunner                          edgerunner
+/srv/nas/  ── ssh nasbackup ──▶   /srv/shares/nas/.snapshots/tank/
+ rrsync -ro                          2026-12-23T1510/
+                                     2026-12-24T0331/
+                                     latest -> 2026-12-24T0331
+```
+
+| Piece                   | Host         | Role                                                                                       |
+| ----------------------- | ------------ | ------------------------------------------------------------------------------------------ |
+| `tank-snapshot.timer`   | `edgerunner` | 03:30 nightly with up to 15 min random delay; `Persistent=true` catches up a missed night at boot |
+| `tank-snapshot.service` | `edgerunner` | oneshot at idle I/O priority; `.snapshots` is the only path it can write                   |
+| `tank-snapshot.sh`      | `edgerunner` | pulls into `.partial-<stamp>`, renames it on success, repoints `latest`, prunes to 14      |
+| `nasbackup`             | `netrunner`  | the one key it accepts is forced to `rrsync -ro /srv/nas/`                                 |
+
+Unchanged files are hard links into the previous snapshot (`--link-dest`), so a night costs only what changed, and deleting one snapshot never affects another. A failed run leaves a `.partial-*` directory that the next run removes; `latest` only ever points at a finished snapshot. The script refuses to run unless `/srv/shares/nas` is a mount, so a missing disk can't fill the SD card.
+
+Snapshotted: Docs, Git, Backups, Images, Assets, Learning, Misc, ZClip, DATA (`KEEP_DIRS` in the script). Books, ROMs, Video and UTM are on the mirror only: safe from a disk failure, not from deletion.
+
 ## Samba
 
 Each mounted store is exported by one share stanza in `/etc/samba/smb.conf`. All three stanzas share the same hardening:
@@ -117,7 +145,9 @@ Each mounted store is exported by one share stanza in `/etc/samba/smb.conf`. All
 
 `valid users = @nas` admits any member of the `nas` group. `force group = nas` and the setgid `2770` directory mode keep group ownership consistent as files are written. `veto files` hides `lost+found` and macOS metadata cruft (`._*`, `.DS_Store`) from clients.
 
-The `nas` group is GID `1002` on both hosts — matching GIDs so group ownership is identical if data ever moves between shares. On `netrunner` the group contains `sysadmin` and `arpatek`; on `edgerunner`, only `sysadmin` (the IPA `arpatek` account does not resolve there — see [decisions.md](decisions.md)).
+Two stanzas differ from that base on purpose. `nas` adds `.snapshots/` to `veto files`, so the snapshot tree never appears over SMB. `stor` admits `pve` (`valid users = @nas pve`) for `blackwall`'s mount; `pve` is not in group `nas`, so no other share accepts it, and `force group = nas` still gives its writes the share's group.
+
+The `nas` group is GID `1002` on both hosts — matching GIDs so group ownership is identical if data ever moves between shares. On `netrunner` the group contains `sysadmin`, `arpatek` and `nasbackup` (read access for the snapshot pull); on `edgerunner`, only `sysadmin` (the IPA `arpatek` account does not resolve there — see [decisions.md](decisions.md)).
 
 ## On-disk layout
 
@@ -126,12 +156,18 @@ netrunner:
   /etc/mdadm/mdadm.conf        # RAID array definition
   /etc/fstab                   # UUID=c7484eed-... → /srv/nas
   /srv/nas/                    # tank share root (RAID1 mirror)
+  /var/lib/nasbackup/.ssh/authorized_keys
+                               # edgerunner's pull key, forced rrsync -ro
 
 edgerunner:
   /etc/fstab                   # UUID=3825072d-... → /srv/shares/nas
                                # UUID=11c64507-... → /srv/shares/stor
-  /srv/shares/nas/             # nas share root (migrated data)
-  /srv/shares/stor/            # stor share root (M.2 SSD)
+  /srv/shares/nas/             # nas share root (media)
+  /srv/shares/nas/.snapshots/  # tank snapshots, root 0700, vetoed in smb.conf
+  /srv/shares/stor/            # stor share root (x86_64/, aarch64/ ISOs)
+  /root/.ssh/tank-backup       # pull key; netrunner's host key pinned in known_hosts
+  /usr/local/bin/tank-snapshot.sh
+  /etc/systemd/system/tank-snapshot.{service,timer}
 
 both:
   /etc/samba/smb.conf          # share definitions

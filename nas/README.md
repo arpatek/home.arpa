@@ -29,11 +29,13 @@ Two Raspberry Pis serve network storage over SMB. Each backs one or more shares 
 ## Overview
 
 Network-attached storage for the lab, exported over SMB (Samba) from two Raspberry Pis.
-Storage moved from a single-disk setup on `netrunner` to a mirrored pair, and the original data disk was relocated to `edgerunner` rather than migrated.
+What each share holds matches how much its disk can be trusted: only the mirror carries data that can't be replaced.
 
-- **`tank`** (`netrunner`) — a fresh `mdadm` RAID1 mirror. Redundant, empty at creation, intended for data that benefits from surviving a single-disk failure.
-- **`nas`** (`edgerunner`) — the original NAS disk, physically moved from `netrunner`. Data left in place, not copied. This carries the existing library (Assets, Books, Git, ROMs, etc.).
-- **`stor`** (`edgerunner`) — the M.2 SSD. Fast local/scratch storage for `edgerunner`.
+- **`tank`** (`netrunner`) — `mdadm` RAID1 mirror. The keep tier: Docs, Git, Backups, Images, Assets, Learning, Misc, ZClip and DATA, plus Books, ROMs, Video and UTM. The first nine are also snapshotted nightly to `nas`.
+- **`nas`** (`edgerunner`) — single 500GB disk. Replaceable media, plus 14 nightly snapshots of `tank` in a `.snapshots/` tree that SMB clients never see.
+- **`stor`** (`edgerunner`) — single 250GB SSD. The ISO library, one folder per architecture (`x86_64/`, `aarch64/`). The only share `blackwall` mounts.
+
+This layout dates from 2026-12-23, when the shares turned out to be allocated backwards: movies on the mirror, Docs and Git on single disks with no backup. See [decisions.md](docs/decisions.md).
 
 `edgerunner` also runs the redundant Pi-hole replica — see [pihole/](../pihole/). The two roles are independent; this document covers only storage.
 
@@ -47,7 +49,7 @@ Storage moved from a single-disk setup on `netrunner` to a mirrored pair, and th
 
 Backing stores are referenced by model, not `/dev/sdX` — the USB SSDs re-letter across reboots (see [gotchas.md](docs/gotchas.md)), so all mounts are by UUID.
 
-The old `//netrunner.home.arpa/NAS` share no longer exists — its data moved with the disk to `edgerunner` and is now served as `nas`. Clients that mounted the old path must repoint to `//edgerunner.home.arpa/nas`.
+Clients that bookmarked folders under `//edgerunner.home.arpa/nas` before 2026-12-23 must repoint. The keep tier (Docs, Git, Books and the rest) is on `//netrunner.home.arpa/tank`, and the ISOs that were in `nas/ISOs` are in `//edgerunner.home.arpa/stor/x86_64` and `/aarch64`. The older `//netrunner.home.arpa/NAS` share is long gone: its disk is `nas`.
 
 ## Access model
 
@@ -72,16 +74,28 @@ sudo smbpasswd -a <user>                             # set Samba password
 
 Membership in `nas` is all that's required — the shares allow `@nas`, so `smb.conf` never needs editing per user.
 
+### Service accounts
+
+Two accounts exist for machines, not people. Neither has a password, and neither can open a shell.
+
+| Account     | Host         | Access                                                                                 | Used by                              |
+| ----------- | ------------ | -------------------------------------------------------------------------------------- | ------------------------------------ |
+| `nasbackup` | `netrunner`  | SSH from `10.33.111.142` only, one key forced to `rrsync -ro /srv/nas/`; in `nas` to read | `edgerunner`'s nightly snapshot pull |
+| `pve`       | `edgerunner` | Samba only, and only on `stor` (`valid users = @nas pve`); not in group `nas`             | `blackwall`'s CIFS ISO storage       |
+
 ## Repository layout
 
 ```
 nas/
 ├── README.md               # this file — hosts, shares, access model
+├── backup/                 # tank-snapshot.sh + systemd units (edgerunner)
+├── health/                 # nas-health.sh + systemd units
+├── samba/                  # smb.conf as deployed, one per host
 └── docs/
     ├── architecture.md     # RAID1 layer, Samba, share topology
     ├── decisions.md        # design choices and rationale
     ├── gotchas.md          # things that will trip you up
-    └── upgrading.md        # growing the array, replacing a disk, adding a share
+    └── upgrading.md        # backups and restores, disks, adding a share
 ```
 
 ## Installation
@@ -129,3 +143,11 @@ sudo systemctl enable --now smbd nmbd
 smbclient -L localhost -U <user>   # confirm shares list
 ```
 
+### edgerunner — nightly tank snapshots
+
+Deployed from [arpa-iac](https://codeberg.org/arpatek/arpa-iac). The playbook creates `nasbackup` on `netrunner` and the pull key on `edgerunner`, pins `netrunner`'s host key, and installs `backup/` and `samba/smb.conf.edgerunner` from this repo:
+
+```bash
+cd ~/Git/arpa-iac && ansible-playbook playbooks/nas-backup.yml
+systemctl list-timers tank-snapshot.timer   # on edgerunner: next run
+```

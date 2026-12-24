@@ -8,21 +8,50 @@ RAID1 is redundancy, not backup. It survives a disk failure; it does not survive
 
 **Current posture.**
 
-| Data                        | Protection                                              |
-| --------------------------- | ------------------------------------------------------- |
-| `tank` (RAID1, `netrunner`) | Mirror survives one disk failure. No off-box backup yet. |
-| `nas` (old disk, `edgerunner`) | Manual `rsync` to an external Sabrent drive, on demand. |
-| `stor` (SSD, `edgerunner`)  | Scratch/fast-local — treat as disposable unless noted.  |
+| Data                                                                    | Protection                                           |
+| ----------------------------------------------------------------------- | ---------------------------------------------------- |
+| `tank`: Docs, Git, Backups, Images, Assets, Learning, Misc, ZClip, DATA | Mirror, plus 14 nightly snapshots on `nas`           |
+| `tank`: Books, ROMs, Video, UTM                                         | Mirror only                                          |
+| `nas`: media                                                            | None, replaceable                                    |
+| `stor`: ISOs                                                            | None, re-downloadable                                |
 
-The manual-to-Sabrent flow is a deliberate choice, not an oversight — see the homelab backup strategy. Automate it only if the working set outgrows a manual cadence.
+The snapshots cover deletion, corruption and a lost array. They don't cover the house: both Pis are always on and in the same place. The external Sabrent drive is still the only copy that is ever unplugged. That flow stays manual and on demand, a deliberate choice rather than an oversight; automate it only if the working set outgrows a manual cadence.
 
 **Known gap.** Neither Pi's OS/config state (`smb.conf`, `fstab`, `mdadm.conf`, Pi-hole config) is backed up off-box. `edgerunner` is now a second host in this gap, alongside `netrunner`. Rebuilding either means reinstalling from this repo's documented config. Accepted for now; revisit if rebuild time becomes a concern.
 
-Manual data backup (adjust source/target):
+Manual offline copy, run on `netrunner` since the keep tier lives on `tank` (adjust the target):
 
 ```bash
-rsync -aHAX --info=progress2 /srv/shares/nas/ /mnt/sabrent/nas-backup/
+rsync -aHAX --info=progress2 /srv/nas/ /mnt/sabrent/tank/
 ```
+
+## Restoring from a snapshot
+
+Snapshots live on `edgerunner` at `/srv/shares/nas/.snapshots/tank/<date>T<time>/`, root-only and hidden from SMB; `latest` points at the newest. Each is a complete tree, so pick a night and copy.
+
+A file or folder goes back by way of the `nas` share:
+
+```bash
+# on edgerunner
+sudo ls /srv/shares/nas/.snapshots/tank/
+sudo mkdir /srv/shares/nas/restore
+sudo cp -a /srv/shares/nas/.snapshots/tank/<night>/Docs/<path> /srv/shares/nas/restore/
+sudo chown -R sysadmin:nas /srv/shares/nas/restore
+```
+
+Copy it from `//edgerunner.home.arpa/nas/restore` back into `tank`, then delete `restore/`.
+
+After losing the whole array, rebuild the mirror first (see [Replacing a failed RAID1 disk](#replacing-a-failed-raid1-disk)), then restore from `latest/` the same way. There is deliberately no standing credential that lets `edgerunner` write to `netrunner`: `nasbackup` is read-only.
+
+## Adding a folder to the snapshot set
+
+The set is the `KEEP_DIRS` array in [`backup/tank-snapshot.sh`](../backup/tank-snapshot.sh). Change it there, then redeploy from arpa-iac:
+
+```bash
+cd ~/Git/arpa-iac && ansible-playbook playbooks/nas-backup.yml
+```
+
+The next run copies the new folder in full; after that, only what changed.
 
 ## Replacing a failed RAID1 disk
 
@@ -105,4 +134,5 @@ After the upgrade, verify the array assembles, the filesystems mount, and the sh
 cat /proc/mdstat            # netrunner: array healthy [UU]
 findmnt /srv/nas /srv/shares/nas /srv/shares/stor 2>/dev/null
 smbclient -L localhost -U sysadmin
+systemctl list-timers tank-snapshot.timer   # edgerunner: next snapshot run
 ```
