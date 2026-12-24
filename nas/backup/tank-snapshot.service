@@ -1,0 +1,23 @@
+# /etc/systemd/system/tank-snapshot.service
+# Pulls tank's irreplaceable folders from netrunner into a dated, hard-linked
+# snapshot on the nas disk. Fired by tank-snapshot.timer. Inspect runs with:
+#   journalctl -u tank-snapshot
+
+[Unit]
+Description=Snapshot tank's irreplaceable folders from netrunner
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=/srv/shares/nas
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tank-snapshot.sh
+Nice=10
+IOSchedulingClass=idle
+
+# Writes only under the snapshot root; reads the key from /root.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/srv/shares/nas/.snapshots
+PrivateTmp=true

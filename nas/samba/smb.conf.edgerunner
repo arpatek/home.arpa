@@ -31,9 +31,9 @@
    log file     = /var/log/samba/log.%I
    max log size = 1000
 
-# ──[ nas — migrated data (WD Red SA500 500GB, USB) ]───────────────────────────
+# ──[ nas — media + tank snapshots (WD Red SA500 500GB, USB) ]──────────────────
 [nas]
-   comment             = Primary NAS (migrated from netrunner)
+   comment             = Replaceable media; nightly tank snapshots (hidden)
    path                = /srv/shares/nas
    valid users         = @nas
    force group         = nas
@@ -52,13 +52,13 @@
    fruit:wipe_intentionally_left_blank_rfork = yes
    fruit:delete_empty_adfiles = yes
    delete veto files   = yes
-   veto files          = /lost+found/._*/.DS_Store/
+   veto files          = /lost+found/._*/.DS_Store/.snapshots/
 
-# ──[ stor — scratch / fast-local (WD Blue 250GB SATA SSD, USB) ]───────────────
+# ──[ stor — ISO library (WD Blue 250GB SATA SSD, USB) ]────────────────────────
 [stor]
-   comment             = Scratch / fast-local store
+   comment             = ISO library; Proxmox reads x86_64/
    path                = /srv/shares/stor
-   valid users         = @nas
+   valid users         = @nas pve
    force group         = nas
    read only           = no
    create mask         = 0660

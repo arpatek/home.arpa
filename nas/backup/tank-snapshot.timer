@@ -1,0 +1,14 @@
+# /etc/systemd/system/tank-snapshot.timer
+# Nightly at 03:30, spread by up to 15 minutes. Persistent, so a night missed
+# while edgerunner was down runs at the next boot.
+
+[Unit]
+Description=Run tank-snapshot nightly
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
