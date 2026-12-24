@@ -40,29 +40,41 @@ Thin provisioning means a VM with a 100GB disk allocation only consumes actual w
 Supports snapshots and `discard` (TRIM) for reclaiming freed space.
 Guests must run `fstrim` (or have `fstrim.timer` enabled) for freed blocks to return to the pool.
 
-**`backups` (directory)** — a standard filesystem directory on the WD Blue 500GB SSD.
+**`backup` (directory)** — `/mnt/backup` on the WD Red SA500 500GB SATA SSD, mounted by UUID with `nofail`.
 Dedicated vzdump backup target — a separate physical drive from the VM disks, so a failure of the M.2 doesn't take the backups with it.
-A weekly backup job covers all prod VMs (see [README](../README.md)).
+`is_mountpoint yes` makes Proxmox mark it inactive when the disk isn't mounted, instead of writing backups onto the root filesystem underneath.
 
-**`nas-isos` (directory)** — ISO storage backed by the NAS share on `netrunner`.
-Keeps installer images off the hypervisor's local disks.
+**`stor` (CIFS)** — the `stor` share on `edgerunner`, mounted by Proxmox itself at `/mnt/pve/stor` as Samba user `pve`.
+`content-dirs iso=x86_64` points ISO content at the share's `x86_64/` folder, so the `aarch64/` images on the same share never appear in the VM wizard.
+Keeps installer images off the hypervisor's local disks, and Proxmox marks the storage inactive when the share is unreachable.
 
 ## Networking
 
-A single Linux bridge (`vmbr0`) connects all VMs to the physical network.
+The host sits on the LAN through a Linux bridge (`vmbr0`).
+Lab VMs sit behind it in an SDN Simple zone, routed and NATed by the host:
 
 ```
 Physical NIC (nic0)
         │
-    vmbr0 (10.33.111.44/24)
+    vmbr0 (10.33.111.44/24) ── LAN, gateway 10.33.111.1
+        │
+   blackwall: forward + SNAT
+        │
+    labnet (10.33.200.1/24) ── dnsmasq@lab, DHCP .100–.199
         │
    ┌────┴────┐
    VM   VM   VM  ...
 ```
 
-When a VM's virtual NIC is attached to `vmbr0`, it behaves like a device plugged into the same switch as the physical host.
-The VM gets its own IP on `10.33.111.0/24` — either from Pi-hole DHCP or configured statically via cloud-init.
-The hypervisor host itself (`blackwall`) also lives on `vmbr0` at `10.33.111.44`.
+A VM on `vmbr0` would behave like a device plugged into the home switch.
+Lab VMs attach to `labnet` instead: a bridge that exists only on this host, with `blackwall` as the gateway at `10.33.200.1`.
+Outbound traffic is source-NATed to `10.33.111.44`, so the LAN never sees `10.33.200.0/24` and needs no route to it.
+
+DHCP on `labnet` comes from `dnsmasq@lab`, an instance Proxmox manages and binds to `labnet` alone; it also answers DNS on `10.33.200.1`.
+It runs in static mode: Proxmox registers each lab VM's MAC and address in its IPAM, and dnsmasq answers only those MACs.
+Leases hand out Pi-hole on `netrunner` (`10.33.111.141`) as the DNS server.
+
+IP forwarding is enabled per interface (`vmbr0`, `labnet`); the global `net.ipv4.ip_forward` stays 0.
 
 ## VM configuration
 

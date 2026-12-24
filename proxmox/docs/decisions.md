@@ -86,3 +86,44 @@ A three-node cluster requires two more machines.
 For a single-machine homelab, single-node Proxmox is the appropriate deployment.
 All cluster features that matter for this use case (VM management, storage, snapshots) work fully on a single node.
 High availability and live migration require a cluster, but those aren't requirements here.
+
+## Native CIFS storage for ISOs
+
+**Decision.** The ISO library is a `cifs` storage that Proxmox mounts itself (`stor`), not a directory storage over a CIFS mount in `/etc/fstab`.
+
+**Alternatives considered.**
+
+_`dir` storage over an fstab mount._ What the old install ran as `nas-isos`.
+It needed `is_mountpoint` aimed at a subdirectory to fail safe, and it still reported the root disk's capacity (see [gotchas.md](gotchas.md)).
+
+**Why native CIFS.**
+
+Proxmox owns the mount, so it knows the storage is remote, marks it inactive when the share is unreachable, and reports the share's real size.
+The credential lives in `/etc/pve/priv/` instead of a credentials file referenced from `fstab`.
+`content-dirs iso=x86_64` maps ISO content onto the share's existing per-architecture layout, so the share needs no Proxmox-shaped `template/iso/` tree.
+
+## An isolated SDN subnet for lab VMs
+
+**Decision.** Lab VMs live on `labnet` (`10.33.200.0/24`), an SDN Simple zone routed and NATed by `blackwall`, not on the LAN bridge.
+
+**Alternatives considered.**
+
+_`vmbr0`, flat on the LAN._ What the old lab did.
+Simplest, and every VM gets a Pi-hole lease.
+
+**Why isolated.**
+
+RHCSA practice breaks networking on purpose: static addresses, `nmcli` mistakes, firewalld, a DHCP server built as an exercise.
+On the LAN, any of those can collide with prod addresses or hand out leases on the home network.
+Behind `blackwall`, the worst case stays inside `10.33.200.0/24`.
+Reaching the VMs costs one hop: `ProxyJump blackwall`, from darwin or over WireGuard.
+
+## Key-only root SSH
+
+**Decision.** `blackwall` is administered as `root` over SSH with a key only: `PermitRootLogin prohibit-password` with password and keyboard-interactive auth off, in `/etc/ssh/sshd_config.d/10-hardening.conf`.
+
+**Why.**
+
+Proxmox is managed as root: a stock install has no `sudo`, and its tools expect root.
+That makes key-only the line to hold. The root password still works on the console and in the web UI, never over SSH.
+The drop-in keeps the change out of the distro's `sshd_config`, and since sshd keeps the first value it reads and the drop-ins are included first, its settings win.

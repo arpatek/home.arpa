@@ -8,9 +8,9 @@ Issues encountered during the Proxmox installation and initial setup.
 Running `apt update` immediately after a fresh Proxmox install returns errors:
 
 ```
-Err:1 https://enterprise.proxmox.com/debian/pve bookworm InRelease
+Err:1 https://enterprise.proxmox.com/debian/pve trixie InRelease
   401 Unauthorized [IP: ...]
-W: Failed to fetch https://enterprise.proxmox.com/debian/pve/dists/bookworm/InRelease
+W: Failed to fetch https://enterprise.proxmox.com/debian/pve/dists/trixie/InRelease
    401 Unauthorized
 ```
 
@@ -31,15 +31,24 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/Proxmo
 Or manually:
 
 ```bash
-# Disable enterprise repo
-echo "# disabled - no subscription" > /etc/apt/sources.list.d/pve-enterprise.list
+# PVE 9 ships deb822 .sources files: disable both enterprise repos (pve, ceph)
+echo "Enabled: false" >> /etc/apt/sources.list.d/pve-enterprise.sources
+echo "Enabled: false" >> /etc/apt/sources.list.d/ceph.sources
 
-# Add no-subscription repo
-echo "deb http://download.proxmox.com/debian/pve bookworm pve-no-subscription" \
-  >> /etc/apt/sources.list
+# Add the no-subscription repo
+cat > /etc/apt/sources.list.d/proxmox.sources <<'EOF'
+Types: deb
+URIs: http://download.proxmox.com/debian/pve
+Suites: trixie
+Components: pve-no-subscription
+Signed-By: /usr/share/keyrings/proxmox-archive-keyring.gpg
+EOF
 
-apt update && apt dist-upgrade
+apt update && apt full-upgrade
 ```
+
+This is the PVE 9 form `blackwall` runs since the 2026-12-23 reinstall.
+The `.list` lines and the `bookworm` suite belong to PVE 8 and older.
 
 **Broken assumption.**
 I assumed a fresh Proxmox install would be usable without a subscription.
@@ -70,3 +79,75 @@ Capacity reporting stays wrong (still measured at the storage root) — cosmetic
 **Broken assumption.**
 I assumed an active directory storage implied its backing mount was healthy.
 Proxmox treats a `dir` storage as just a path — mounted, unmounted, it doesn't care unless `is_mountpoint` tells it to check.
+
+**Resolved 2026-12-23.** The reinstall replaced `nas-isos` with native CIFS storage, which knows it is remote: see [decisions.md](decisions.md#native-cifs-storage-for-isos).
+
+## Proxmox only lists ISOs at the top of the ISO directory
+
+**Symptom.**
+The ISOs on `stor` sit in `x86_64/` and `aarch64/`, and none of them show up in the VM wizard or in `pvesm list`.
+
+**Cause.**
+Proxmox scans exactly one directory per content type, `template/iso/` by default for ISOs, and does not descend into subdirectories.
+
+**Fix.**
+Point the ISO content type at the folder itself with `content-dirs`, which `cifs` storage supports:
+
+```bash
+read -rs PW   # pve's Samba password
+pvesm add cifs stor --server 10.33.111.142 --share stor --username pve --password "$PW" \
+  --smbversion 3.11 --content iso --content-dirs iso=x86_64 --create-subdirs 0
+unset PW
+pvesm list stor --content iso
+```
+
+`--create-subdirs 0` stops Proxmox building its default `template/iso/` tree on the share.
+One directory per content type means `aarch64/` stays invisible, which is intended: `blackwall` runs x86_64 only.
+arpa-iac's `playbooks/pve-stor.yml` does all of this, including the `pve` account on `edgerunner`.
+
+**Broken assumption.**
+I assumed a folder of ISOs anywhere under the storage would be found.
+Proxmox looks in one place per content type, and nowhere else.
+
+## Installing dnsmasq for SDN DHCP starts a stray DNS server
+
+**Symptom.**
+After `apt install dnsmasq`, a dnsmasq process answers DNS on port 53 on every interface, LAN included, before any SDN zone uses it.
+
+**Cause.**
+Debian's package enables and starts `dnsmasq.service` with its default config.
+SDN doesn't use that unit: Proxmox runs one instance per zone, `dnsmasq@<zone>`, bound to that zone's bridge.
+
+**Fix.**
+Keep the stock unit from starting during the install, then disable it:
+
+```bash
+printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod +x /usr/sbin/policy-rc.d
+apt install dnsmasq
+rm /usr/sbin/policy-rc.d
+systemctl disable --now dnsmasq
+ss -lunp | grep -E ':(53|67) '   # only dnsmasq@lab, only on labnet / 10.33.200.1
+```
+
+**Broken assumption.**
+I assumed installing a package Proxmox needs would leave its configuration to Proxmox.
+Debian starts services on install; the SDN docs say to disable this one.
+
+## SDN DHCP only answers VMs that Proxmox knows about
+
+**Symptom.**
+A client on `labnet` that isn't a Proxmox VM NIC (a network namespace on the host, a nested VM, a MAC changed inside the guest) never gets a lease, while static addressing on the same bridge works.
+
+**Cause.**
+SDN DHCP runs dnsmasq in static mode (`dhcp-range=...,static,...`): it answers only MACs that Proxmox registered in its IPAM for a VM NIC.
+
+**Fix.**
+Test the DHCP path with a real VM on `labnet`, and check what IPAM holds:
+
+```bash
+pvesh get /cluster/sdn/ipams/pve/status
+```
+
+**Broken assumption.**
+I assumed a DHCP range meant any client in it gets an address.
+Here the range only bounds the addresses Proxmox picks; the MAC list decides who is answered.

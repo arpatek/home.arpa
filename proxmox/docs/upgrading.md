@@ -6,9 +6,9 @@ Procedures for upgrading Proxmox VE on `blackwall`.
 
 | Component   | Version   |
 | ----------- | --------- |
-| Proxmox VE  | 9.1.9     |
-| Kernel      | 7.0.0-3-pve |
-| Debian base | Debian 12 (Bookworm) |
+| Proxmox VE  | 9.3.1     |
+| Kernel      | 7.0.14-36-pve |
+| Debian base | Debian 13 (Trixie) |
 
 Check running versions:
 
@@ -43,7 +43,7 @@ reboot
 ```
 
 **Impact on running VMs:** A kernel update requires a host reboot, which stops all VMs.
-Schedule accordingly — all lab services go down during a host reboot.
+Nothing outside the lab depends on `blackwall`, so a reboot only interrupts practice VMs.
 
 ## Major version upgrade (Proxmox 9 → 10)
 

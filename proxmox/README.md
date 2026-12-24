@@ -7,93 +7,94 @@
 | Hardware     | ASUS PN51 Mini PC                      |
 | CPU          | AMD Ryzen 7 (8 cores / 16 threads)     |
 | RAM          | 32GB                                   |
-| Storage      | WD Black 2TB M.2 SSD, WD Blue 500GB SSD |
-| OS           | Proxmox VE 9.2.3                       |
-| Kernel       | 7.0.6-2-pve                            |
+| Storage      | WD Black 2TB M.2 SSD, WD Red SA500 500GB SATA SSD |
+| OS           | Proxmox VE 9.3.1 (Debian 13 Trixie)    |
+| Kernel       | 7.0.14-36-pve                          |
 | IP           | 10.33.111.44                           |
 | Hostname     | blackwall.home.arpa                      |
 
 ## Overview
 
-Proxmox VE hypervisor running all lab VMs.
+Proxmox VE hypervisor for the Linux learning lab: RHCSA practice on RHEL 10 x86_64 VMs.
+It is the lab's only x86_64 machine, the architecture the exam runs on; the UTM VMs on darwin are aarch64.
+Reinstalled 2026-12-23. The VMs that ran the old lab (FreeIPA, Gitea, monitoring, k3s) were dismantled on 2026-12-16 and don't come back here.
 Single-node deployment — no cluster, no HA.
 All VMs run on a single LVM thin pool (`local-lvm`) on the primary drive.
 
 ## Storage
 
-| Pool        | Type     | Total    | Drive              | Notes                          |
-| ----------- | -------- | -------- | ------------------ | ------------------------------ |
-| `local`     | dir      | 98GB     | WD Black 2TB M.2   | Snippets, container templates  |
-| `local-lvm` | lvmthin  | 1.79TB   | WD Black 2TB M.2   | All VM disks                   |
-| `backups`   | dir      | 479GB    | WD Blue 500GB SSD  | vzdump backups (separate drive) |
-| `nas-isos`  | dir      | —        | netrunner NAS      | ISO images                     |
+| Pool        | Type     | Total    | Backing                    | Content           | Notes                                     |
+| ----------- | -------- | -------- | -------------------------- | ----------------- | ----------------------------------------- |
+| `local`     | dir      | 98GB     | WD Black 2TB M.2           | `vztmpl,snippets` | Container templates, cloud-init snippets  |
+| `local-lvm` | lvmthin  | 1.79TB   | WD Black 2TB M.2           | `images,rootdir`  | All VM disks                              |
+| `backup`    | dir      | 479GB    | WD Red SA500 500GB SSD     | `backup`          | vzdump target at `/mnt/backup`, separate drive |
+| `stor`      | cifs     | 239GB    | `//edgerunner/stor` (SMB)  | `iso`             | ISO library; reads `x86_64/` only         |
 
 All VM disks use `local-lvm`.
+ISOs come only from `stor`, and neither ISOs nor backups can land on the system disk.
 LVM thin provisioning means storage is allocated on write, not upfront.
 Snapshots and `discard=on` (TRIM) are supported.
 
 ## Backups
 
-Weekly vzdump job (Datacenter → Backup, stored in `/etc/pve/jobs.cfg`):
-
-|             |                                                   |
-| ----------- | ------------------------------------------------- |
-| Schedule    | Sunday 02:00                                      |
-| VMs         | 100–106 (all prod)                                |
-| Mode        | snapshot — guest-agent fs-freeze, no downtime     |
-| Compression | zstd                                              |
-| Retention   | keep-last=3                                       |
-| Storage     | `backups` — separate physical drive from VM disks |
-
-The `errata` dev VM and the cloud-init template are excluded — both are reprovisionable.
+No backup job is configured on the new install.
+`backup` still holds the old lab's last vzdumps (VMs 100–105, October 2026, 65GB) until they are deleted from the UI.
 
 ## Network
 
-Single bridge `vmbr0` on `10.33.111.0/24`.
-All VMs attach to `vmbr0` and receive IPs from Pi-hole DHCP or via cloud-init static assignment.
+|          | `vmbr0`                      | `labnet` (SDN zone `lab`)                                  |
+| -------- | ---------------------------- | ---------------------------------------------------------- |
+| Subnet   | `10.33.111.0/24`             | `10.33.200.0/24`                                           |
+| Gateway  | `10.33.111.1`                | `10.33.200.1` (blackwall), SNAT out `vmbr0`                |
+| DHCP     | none, host is static         | dnsmasq on blackwall, `.100–.199`, IPAM-registered MACs only |
+| DNS      | Pi-hole                      | `10.33.111.141` (Pi-hole on netrunner)                     |
+| Members  | the host, `10.33.111.44`     | lab VMs                                                    |
+
+Lab VMs attach to `labnet`, never to `vmbr0`.
+Reach them through the host with `ProxyJump blackwall`, from darwin or over WireGuard.
 
 ## VM inventory
 
-| VMID | Name                  | Status   | vCPUs | RAM    | Disk   | IP              |
-| ---- | --------------------- | -------- | ----- | ------ | ------ | --------------- |
-| 100  | mikoshi            | running  | 2     | 3GB    | 80GB   | 10.33.111.100   |
-| 101  | soulkiller            | running  | 4     | 4GB    | 80GB   | 10.33.111.101   |
-| 102  | netwatch            | running  | 2     | 4GB    | 100GB  | 10.33.111.102   |
-| 103  | erebus     | running  | 2     | 3GB    | 100GB  | 10.33.111.103   |
-| 104  | sandevistan     | running  | 2     | 3GB    | 100GB  | 10.33.111.104   |
-| 105  | kerenzikov     | running  | 2     | 3GB    | 100GB  | 10.33.111.105   |
-| 200  | errata                | running  | 2     | 4GB    | 32GB   | 10.33.111.200   |
-| 9000 | debian-13-cloud       | template | —     | —      | 3GB    | —               |
+None since the 2026-12-23 reinstall.
+The first build is a RHEL 10 GOLD VM on `labnet`, cloned for practice. List VMs here as they are built.
 
 ## Repository layout
 
 ```
 proxmox/
 ├── README.md                   # this file — host info and VM inventory
-├── provision-k3s.sh            # VM provisioning script for the k3s cluster
+├── provision-k3s.sh            # k3s VM provisioning (old lab; no k3s on this install)
 └── docs/
     ├── architecture.md         # KVM/QEMU stack, storage backends, bridge networking
-    ├── decisions.md            # Proxmox vs XCP-ng, hardware choice, storage layout
-    ├── gotchas.md              # enterprise repo issue on fresh install
+    ├── decisions.md            # Proxmox vs XCP-ng, storage layout, ISO storage, lab network
+    ├── gotchas.md              # enterprise repo, ISO listing, SDN dnsmasq and DHCP
     └── upgrading.md            # package and major version upgrade procedures
 ```
 
 ## Useful commands
 
+Run as `root`: a stock Proxmox install has no `sudo`.
+
 ```bash
 # List all VMs
-sudo qm list
+qm list
 
 # Check resource usage on the host
-sudo pvesh get /nodes/blackwall/status
+pvesh get /nodes/blackwall/status
 
 # Start / stop a VM
-sudo qm start <vmid>
-sudo qm stop <vmid>
+qm start <vmid>
+qm stop <vmid>
 
 # Check storage pools
-sudo pvesm status
+pvesm status
+
+# ISOs Proxmox can see on stor
+pvesm list stor --content iso
 
 # Get VM config
-sudo qm config <vmid>
+qm config <vmid>
+
+# Apply pending SDN changes
+pvesh set /cluster/sdn
 ```
